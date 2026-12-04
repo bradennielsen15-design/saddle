@@ -1185,6 +1185,58 @@ const doAct=(kind,title,text,label,confirm,demo)=>({kind:kind,title:title,text:t
 function parseList(s){return String(s).split(/\n|,|;|\band\b/i).map(x=>x.trim()).filter(Boolean).slice(0,15).map(t=>{
   let qty=1,name=t;const m=t.match(/^(\d+)\s*(?:x|lbs?|pounds?|gallons?|dozen|loaves|packs?|bags?|boxes|cans?|jars?)?\s*(?:of\s+)?(.+)$/i);
   if(m){qty=parseInt(m[1],10);name=m[2]}if(qty>5)qty=1;return{name:name.replace(/\.+$/,'').trim(),qty:qty,text:t}})}
+/* ----- the grocery list the person already typed --------------------
+   The list slot used to be the one first question with no extractor,
+   so a list typed (or spoken) on the home screen was thrown away and
+   Saddle opened the questions by asking for the list all over again —
+   the person had to type it twice. This recognises a list in what
+   they already said: one item per line (exactly how the reported list
+   was typed), a comma list, an "and" list, or a plain request with
+   the items inside it ("I need eggs and milk"). A grocery request
+   with NO items in it ("I need food for the week", "I need groceries
+   in Grand Rapids") returns null, so the list question is still asked
+   there — only a list that is actually present is carried over, and
+   it is carried over cleaned, so the first item never reads
+   "I need eggs".                                                   */
+function extractGroceryList(t){
+  if(!t)return null;
+  const raw=String(t).trim();if(raw.length<3)return null;
+  const cleanChunk=c=>c.replace(/^[-•*]\s*/,'')
+    .replace(/^(i\s+)?(really\s+)?(need|want|would like|'d like)\s+/i,'')
+    .replace(/^(please\s+)?(get|buy|grab|pick up|find)\s+(me\s+)?/i,'')
+    .replace(/^some\s+/i,'')
+    .replace(/\s+(from|at)\s+(aldi|meijer|costco|walmart|kroger|target)\b.*$/i,'')
+    .replace(/\s+(for|from|at|on)\s+(the\s+)?(week|store|breakfast|dinner|lunch|tomorrow|today)\b.*$/i,'')
+    .replace(/[. ]+$/,'').trim();
+  const looksItem=c=>{
+    if(!c)return false;
+    if(catalogFind(c)||detectBrand(c))return true;
+    const lc=lower(c);
+    if(/^(groceries|grocery|food|shopping|supplies|stuff|things)$/.test(lc))return false;
+    if(STORE_FACTOR[lc])return false;
+    if(/^[A-Z][a-z]+ [A-Z][a-z]+$/.test(c))return false;
+    const w=lc.replace(/[^a-z0-9' ]/g,' ').trim().split(/\s+/).filter(Boolean);
+    return w.length>=1&&w.length<=3&&!/\b(need|want|would|like|please|help|get|buy|find|show|plan|week|store|stores|cheapest|near|going|in|at|from|to)\b/.test(lc)};
+  const asList=s=>{const ch=String(s).split(/\n|,|;|\band\b/i).map(cleanChunk).filter(Boolean);
+    return ch.length&&ch.every(looksItem)?ch.join(', '):null};
+  /* "Groceries: eggs, milk" — the list is the part after the colon. */
+  const colon=raw.indexOf(':');
+  if(colon>-1){const after=asList(raw.slice(colon+1));if(after)return after}
+  /* One item per line, or a comma / "and" list, typed as-is. */
+  const direct=asList(raw);if(direct)return direct;
+  /* A request with the list inside it: strip the asking words off the
+     front (and a trailing "for the week" off the end), then look again. */
+  let s=raw.replace(/[. ]+$/,'');
+  for(let i=0;i<4;i++){const before=s;
+    s=s.replace(/^(can|could|will|would) you (please )?(get|buy|find|pick up) (me )?/i,'')
+       .replace(/^i (really )?(need|want|would like|'d like) /i,'')
+       .replace(/^(please )?(get|buy|pick up|grab|find)( me)? /i,'')
+       .replace(/^(groceries|grocery shopping|shopping list|food shopping|food)( for the week)?\s*[:\-]?\s*/i,'')
+       .replace(/^(some|a few) /i,'')
+       .replace(/\s+(for the week|for this week|this week)$/i,'');
+    if(s===before)break}
+  if(s&&s!==raw){const inner=asList(s);if(inner)return inner}
+  return null}
 function parseStores(s){
   let a=String(s).split(/,|&|\band\b|\//i).map(x=>cap(x.trim())).filter(Boolean);a=a.filter((x,i)=>a.indexOf(x)===i);
   const ok=a.filter(x=>!Memory.avoided(x));a=ok.length?ok:a;
@@ -1300,7 +1352,7 @@ skill({id:'groceries',chip:'Groceries for the week',sub:'By brand — only store
   match:[[/grocer/i,4],[/food for the week|need food|shopping list|supermarket|stock up|food shopping|cheapest store|pantry/i,4],[/\b(milk|eggs|bread|bananas|yogurt)\b/i,1]],
   thinking:['Reading your list','Checking your brands at each store','Comparing prices and building your stops','Looking up grocery stores near you'],
   slots:[
-   {key:'list',ask:'What would you like to buy? If a brand matters, name it — like "Ratio protein yogurt".',type:'text',label:'Your list',placeholder:'For example: milk, eggs, bread, Ratio protein yogurt'},
+   {key:'list',ask:'What would you like to buy? If a brand matters, name it — like "Ratio protein yogurt".',type:'text',label:'Your list',placeholder:'For example: milk, eggs, bread, Ratio protein yogurt',extract:extractGroceryList},
    {key:'place',ask:'What town or ZIP code are you in?',type:'text',single:true,label:'Town or ZIP code',placeholder:'For example: Grand Rapids or 49503',remember:'home',extract:grabPlace},
    {key:'stores',ask:'Which stores are close to you?',type:'text',single:true,label:'Store names',placeholder:'For example: Aldi, Walmart, Meijer',remember:'stores',fallback:'Meijer, Costco, Aldi, Walmart',skipLabel:'I am not sure. You pick some.'},
    {key:'brands',ask:st=>{const bs=detectBrandsIn([st.text,st.values.list||''].join(' '));return bs.length?('You named '+andList(bs.map(b=>b.brand))+'. Lots of people shop by brand — how should Saddle handle '+(bs.length>1?'those brands':'that brand')+'?'):('Do you shop by brand for anything on this list?')},type:'choice',label:'Brands',choices:st=>{const bs=detectBrandsIn([st.text,st.values.list||''].join(' '));return bs.length?['It has to be the brand I named','Store brand is fine if it saves money','Either is fine — show me both']:['Store brand is fine for everything','I stick to certain brands','A mix — brand for some things, store brand for others']},remember:'brandPrefs',extract:t=>/store brand (is )?fine|any brand|no brand/i.test(t)?'Store brand is fine if it saves money':null},
@@ -1406,6 +1458,107 @@ skill({id:'groceries',chip:'Groceries for the week',sub:'By brand — only store
           else rows.push({l:it.brand+' '+prod+' — '+sn,sub:'Couldn\u2019t verify '+it.brand+' at '+sn+'. Saddle won\u2019t guess — check the shelf or the store\u2019s app before you count on it.',r:'Not verified',link:storeSearchUrl(sn,it.name),linkLabel:'Search '+sn+' for '+it.brand+' '+prod});
           if(st.status==='not-carried')rows.push({l:storeBrandName(sn,prod)+' '+prod+' — '+sn+'\u2019s own brand',sub:'A different product from '+it.brand+' — Saddle labels it as '+sn+'\u2019s brand, never as '+it.brand+'.'+(strict?' You said it has to be '+it.brand+', so treat this as a backup only.':' If a store brand works for you, this is the shelf to check.'),r:'Store brand'})})});
       sections.push(sect('Your brand items, store by store',rows,'A store is only called a carrier when a live check or Saddle\u2019s brand guide says so. An unverified brand is never ranked "cheapest", and its price never joins the total.'))}
+    /* ----- Your shopping route: the FIRST section of the plan -----
+       Built from the exact same displayed prices and brand checks as
+       every section below — no second set of numbers:
+       - An everyday item goes to the cheapest store that prices it
+         (among the displayed prices in this plan).
+       - A brand item goes ONLY to a store whose carrying status is
+         Carried (a live carry check, a live check of the store's own
+         search, or a known brand-store rule like a store's own brand,
+         or the hand-verified rules in VERIFIED_NOT_CARRIED). A Guide
+         store may take a brand item only flagged confirm-on-the-shelf.
+         A store where the brand is Not carried NEVER gets it, and a
+         store where it is Not verified never gets it as if carried.
+         Nothing here is hardcoded from anyone's example: the route is
+         recomputed from the live statuses and known rules every time.
+       - If no store is Carried or Guide for a brand item, the item is
+         listed under "Not confirmed anywhere" — never assigned to a
+         stop, never priced, never claimed as carried.
+       - If one store covers the whole list (every item priced there
+         or carried there), the route is that single stop — a split is
+         never forced.
+       - Stop subtotals and the grand total count priced items only,
+         summed exactly from the displayed prices. A carried brand item
+         with no verified price shows "Price not verified" and adds
+         nothing to any total, exactly as everywhere else in the plan. */
+    const routeFront=[];
+    (function(){
+      const checksR=(parts.brands&&parts.brands.data&&parts.brands.data.checks)||[];
+      let storeNames=req.stores.filter(s=>!Memory.avoided(s));if(!storeNames.length)storeNames=req.stores.slice();
+      function plainAt(it,sn){const k=req.plain.indexOf(it);if(k<0)return null;const s=pres.data.stores.find(x=>x.name===sn);if(!s||!s.items[k])return null;return{price:s.items[k].price,unit:s.items[k].unit}}
+      function brandAt(it,sn){
+        const owner=storeBrandOwner(it.brandKey);
+        if(owner)return lower(sn).indexOf(owner)>-1?{status:'carried',price:null,own:true}:{status:'not-carried',price:null};
+        const chk=checksR.find(x=>x.name===it.name);
+        const st=chk?(chk.stores.find(s=>s.store===sn)||{status:'unknown'}):{status:'unknown'};
+        let status=st.status||'unknown',price=null;
+        if((status==='verified'||status==='carried')&&typeof st.price==='number')price=st.price;
+        if(status==='verified')status='carried';
+        /* A guide or unverified status never outranks a known rule:
+           a hand-verified "not carried" pair stays not carried. */
+        if((status==='guide'||status==='unknown')&&verifiedNotCarried(it,sn))status='not-carried';
+        if(status!=='carried'&&status!=='guide'&&status!=='not-carried')status='unknown';
+        return{status:status,price:price}}
+      function covers(sn,it){if(it.brand){const b=brandAt(it,sn);return b.status==='carried'||b.status==='guide'}
+        const p=plainAt(it,sn);return !!(p&&p.price!=null)}
+      function priceAt(sn,it){if(it.brand){const b=brandAt(it,sn);return b.status==='carried'||b.status==='guide'?b.price:null}
+        const p=plainAt(it,sn);return p?p.price:null}
+      function rowFor(it,sn){const nm=it.name+(it.qty>1?' × '+it.qty:'');
+        if(it.brand){const b=brandAt(it,sn);
+          if(b.price!=null)return{l:nm,sub:b.own?('This is '+sn+'\u2019s own brand — carried here, at a verified price.'):('Carried — verified price.'),r:money(b.price),price:b.price};
+          if(b.status==='guide')return{l:nm,sub:'Guide — Saddle\u2019s brand guide lists '+sn+' as a carrier. That is a guide, not a live check — confirm on the shelf.',r:'Price not verified',price:null};
+          return{l:nm,sub:b.own?('This is '+sn+'\u2019s own brand — carried here. Price not verified.'):('Carried — price not verified.'),r:'Price not verified',price:null}}
+        const p=plainAt(it,sn);return{l:nm,sub:p.unit||'each',r:money(p.price),price:p.price}}
+      const assign={},assignOrder=[];
+      function putA(sn,row){if(!assign[sn]){assign[sn]={name:sn,rows:[],subtotal:0,priced:0};assignOrder.push(sn)}const a=assign[sn];a.rows.push(row);if(row.price!=null){a.subtotal=Math.round((a.subtotal+row.price)*100)/100;a.priced++}}
+      const unconfirmed=[];
+      const covering=req.items.length?storeNames.filter(sn=>req.items.every(it=>covers(sn,it))):[];
+      if(covering.length){
+        let bestC=null,bestCT=Infinity;
+        covering.forEach(sn=>{let t=0;req.items.forEach(it=>{const pr=priceAt(sn,it);if(pr!=null)t+=pr});t=Math.round(t*100)/100;if(t<bestCT){bestCT=t;bestC=sn}});
+        req.items.forEach(it=>putA(bestC,rowFor(it,bestC)))}
+      else{
+        req.items.forEach(it=>{
+          if(!it.brand){
+            let bs=null,bp=Infinity;storeNames.forEach(sn=>{const p=plainAt(it,sn);if(p&&p.price!=null&&p.price<bp){bp=p.price;bs=sn}});
+            if(bs)putA(bs,rowFor(it,bs));else unconfirmed.push({name:it.name,brandItem:null});return}
+          const infos=storeNames.map(sn=>({sn:sn,b:brandAt(it,sn)}));
+          const carried=infos.filter(x=>x.b.status==='carried'),guide=infos.filter(x=>x.b.status==='guide');
+          let pick=null;
+          const pricedC=carried.filter(x=>x.b.price!=null).sort((a,b)=>a.b.price-b.b.price);
+          if(pricedC.length)pick=pricedC[0].sn;
+          else if(carried.length){const inR=carried.filter(x=>assign[x.sn]);pick=(inR.length?inR[0]:carried[0]).sn}
+          else if(guide.length){const inR=guide.filter(x=>assign[x.sn]);pick=(inR.length?inR[0]:guide[0]).sn}
+          if(pick)putA(pick,rowFor(it,pick));else unconfirmed.push({name:it.name,brandItem:it})})}
+      const stopsR=assignOrder.map(sn=>assign[sn]).sort((a,b)=>b.rows.length-a.rows.length);
+      const routeTotal=Math.round(stopsR.reduce((a,s)=>a+s.subtotal,0)*100)/100;
+      const anyPriced=stopsR.some(s=>s.priced>0);
+      if(stopsR.length||unconfirmed.length){
+        const rows=[];
+        stopsR.forEach((s,i)=>{
+          rows.push({l:'Stop '+(i+1)+': '+s.name,sub:s.rows.length+' item'+(s.rows.length===1?'':'s')+' to get here · this stop\u2019s subtotal counts priced items only',r:s.priced?money(s.subtotal):'No priced items'});
+          s.rows.forEach(r=>rows.push({l:r.l,sub:r.sub,r:r.r}))});
+        if(stopsR.length)rows.push({l:'Grand total',sub:anyPriced?'Across all stops — priced items only':'Nothing on this route has a verified price yet',r:anyPriced?money(routeTotal):'No priced items',total:true});
+        else rows.push({l:'No stops to make',sub:'Nothing on your list could be placed at a store with a price Saddle can stand behind, or a carrier Saddle has confirmed — see \u201CNot confirmed anywhere\u201D below.',r:'No priced items'});
+        routeFront.push(sect('Your shopping route',rows,'This is a stop list, not a driving route — it says where to get each item, not the order to drive the stops in. Stops are listed with the most items first. Everyday items go to the cheapest store that prices them; a brand item goes only to a store confirmed to carry it, or to a guide store flagged confirm-on-the-shelf. Subtotals and the grand total count priced items only, from the same prices shown in this plan. Shelf prices can differ, so confirm in store.'));
+        /* The one-stop comparison: the best single-store total is the
+           whole-list section's own number — the cheapest total among
+           stores that price every everyday item on the list. */
+        if(n>0){
+          const elig=pool.filter(s=>s.missing===0);
+          if(elig.length){const bs=elig.slice().sort((a,b)=>a.total-b.total)[0],bt=Math.round(bs.total*100)/100,diff=Math.round((bt-routeTotal)*100)/100;
+            const tail=diff>0?(' — '+money(diff)+' more than this route'):diff<0?(' — '+money(-diff)+' less than this route'):' — the same as this route';
+            routeFront.push(callout('One stop, or this route?','One stop at '+bs.name+' costs '+money(bt)+tail+'. Fewer stops, or the cheapest route — your call.'))}
+          else routeFront.push(callout('One stop, or this route?','No single store prices everything on your list, so there is no honest one-stop total to compare — this route is how you get it all.'))}
+        if(unconfirmed.length){
+          const rows2=unconfirmed.map(u=>{
+            if(!u.brandItem)return{l:u.name,sub:'No store on your list has a price Saddle can stand behind for this item, so it is not assigned to a stop and no price is shown.',r:'Not confirmed'};
+            const it=u.brandItem,nc=storeNames.filter(sn=>brandAt(it,sn).status==='not-carried');
+            return{l:u.name,sub:'No store Saddle checked is confirmed to carry '+it.brand+', so it is not assigned to a stop, it is not priced, and Saddle will not claim any store carries it.'+(nc.length?(' Not carried at '+andList(nc)+'.'):'')+' At the other stores on your list it is not verified — check the shelf or the store\u2019s app before you count on it.',r:'Not confirmed'}});
+          routeFront.push(sect('Not confirmed anywhere',rows2,'These items stay off the route until a store is confirmed to carry them. Putting one at a store anyway would be a guess, and Saddle does not guess with your brands.'))}}
+    })();
+    if(routeFront.length)sections.unshift.apply(sections,routeFront);
     /* Best price: the same priced lines and brand checks, as a
        comparison the person can steer — per-store totals ranked
        cheapest-first, a pick per item, totals recomputed from picks. */
@@ -1632,12 +1785,19 @@ skill({id:'party',chip:'Plan a party',sub:'The place, the food, the guests — s
     const gSections=multiGroceries?[sect('Groceries — the other part of your request',[{l:'Groceries still to do — tell me the list',sub:'You asked for groceries as well as this party. This plan covers the party. The groceries are not priced here and are not folded into the party food above, because a grocery list needs its own items, stores and prices. Tell Saddle the list and it will check them store by store, brand by brand.'}])]:[];
     const gSteps=multiGroceries?['Groceries still to do — tell me the list. Saddle will price them store by store as their own plan, separate from this party plan.']:[];
     const gActions=multiGroceries?[{kind:'chain',title:'Now the groceries',text:'The other part of your request — start it now and tell Saddle the list.',label:'Start the grocery list',run:()=>begin('groceries','')}]:[];
+    /* The same rule, generalized: travel named alongside the party
+       (flights, tickets, a hotel) is carried forward as its own named
+       next step too — never dropped, never folded into the party. */
+    const dp=detectParts(state.text||''),multiTrip=dp.flights||dp.tickets||dp.hotel;
+    const tSections=multiTrip?[sect('Travel — the other part of your request',[{l:'Trip still to do — tell me where and when',sub:'You mentioned travel as well as this party. This plan covers the party. The travel part is not priced or booked here, because a trip needs its own dates, flights, tickets and stay. Start it with the button below and Saddle will plan the whole trip, part by part.'}])]:[];
+    const tSteps=multiTrip?['Trip still to do — tell Saddle where you are going and when, and it will plan the flights, tickets and stay as their own plan, separate from this party plan.']:[];
+    const tActions=multiTrip?[{kind:'chain',title:'Now the trip',text:'The other part of your request — start it now and tell Saddle where and when.',label:'Start the trip',run:()=>begin('trip','')}]:[];
     return{headline:'Here is a party plan for '+v.who+'.',detail:'A '+occ+' party, '+lower(v.when)+', with '+lower(v.guests)+'. One step at a time — and nothing is booked or bought until you say so.',rec:null,
       sections:[sect('The place',[{l:d.venue.name,sub:d.venue.why}]),
         bullets('Food and drink',d.food),
-        sect('The guests',[{l:v.guests,sub:'Send invitations about two weeks ahead — a phone call, a text, or a simple card all work. Ask people to tell you if they are coming, so the food count is easy.'},{l:'A seat for everyone',sub:'Count your chairs once you know who is coming. Borrow folding chairs before the day, not during it.'}])].concat(gSections),
-      steps:['Settle the day and time: '+lower(v.when)+'. Put it on your calendar so nothing else lands on top.','Send the invitations now, while there is still time for people to plan. Include the address and when the party ends.','Reserve the place if it needs reserving — a restaurant room, a hall, or a pavilion can book up weeks ahead.','Write the food list from the ideas above. Shop for drinks and anything that keeps about a week ahead.','Order the cake a few days ahead if a bakery is making it.','The day before: pick up fresh food, set out tables and chairs, and lay out plates and cups.','The day of: have the food ready about half an hour before guests arrive, put on some music, and take plenty of pictures.'].concat(gSteps),
-      actions:gActions.concat([{kind:'chain',title:'Shop for the party food',text:'I will price the party food list at stores near you, brand by brand if you name a brand.',label:'Price the party food',run:()=>begin('groceries','',{list:'cake, sandwich tray, salad, fruit tray, coffee, soda, ice, paper plates, cups, napkins'})},
+        sect('The guests',[{l:v.guests,sub:'Send invitations about two weeks ahead — a phone call, a text, or a simple card all work. Ask people to tell you if they are coming, so the food count is easy.'},{l:'A seat for everyone',sub:'Count your chairs once you know who is coming. Borrow folding chairs before the day, not during it.'}])].concat(gSections).concat(tSections),
+      steps:['Settle the day and time: '+lower(v.when)+'. Put it on your calendar so nothing else lands on top.','Send the invitations now, while there is still time for people to plan. Include the address and when the party ends.','Reserve the place if it needs reserving — a restaurant room, a hall, or a pavilion can book up weeks ahead.','Write the food list from the ideas above. Shop for drinks and anything that keeps about a week ahead.','Order the cake a few days ahead if a bakery is making it.','The day before: pick up fresh food, set out tables and chairs, and lay out plates and cups.','The day of: have the food ready about half an hour before guests arrive, put on some music, and take plenty of pictures.'].concat(gSteps).concat(tSteps),
+      actions:gActions.concat(tActions).concat([{kind:'chain',title:'Shop for the party food',text:'I will price the party food list at stores near you, brand by brand if you name a brand.',label:'Price the party food',run:()=>begin('groceries','',{list:'cake, sandwich tray, salad, fruit tray, coffee, soda, ice, paper plates, cups, napkins'})},
         copyAct('Keep the party plan','Copies the plan, the food list and the steps.','Copy the plan','Party plan for '+v.who+' ('+occ+'), '+lower(v.when)+', '+lower(v.guests)+'.\nPlace: '+d.venue.name+'\n\nFood and drink:\n'+d.food.map(f=>'- '+f).join('\n'))])}}});
 
 /* ----- car ----- */
@@ -1709,12 +1869,41 @@ function grabNeeds(t){
   if(/seats? together|sit together|sitting together/i.test(t))out.push('seats together');
   if(/extra time|more time at the airport/i.test(t))out.push('extra time at the airport');
   return out.length?out.join('; '):null}
+/* A total-trip cap: "keep the whole trip under $1,000", "total trip
+   budget $900", "under $800 for the whole trip". It needs total-trip
+   wording near the amount, so a single part's price (tickets $150,
+   hotel $120 a night) is never mistaken for the cap on everything. */
+function parseTotalCap(t){
+  const clean=String(t||'').replace(/,/g,'');let m;
+  m=clean.match(/\b(?:whole|entire|total|overall)\s+trip\b[^.!?]{0,40}?\b(?:under|below|less than|no more than|max(?:imum)?|cap(?:ped)?(?:\s+at)?)\s*\$?\s*(\d{2,5})/i);if(m)return +m[1];
+  m=clean.match(/\bkeep\b[^.!?]{0,50}?\b(?:whole|entire|total|overall|trip|everything|it all)\b[^.!?]{0,30}?\bunder\s*\$?\s*(\d{2,5})/i);if(m)return +m[1];
+  m=clean.match(/\btotal\s+(?:trip\s+)?(?:budget|cap|limit)\b[^.!?]{0,20}?\$?\s*(\d{2,5})/i);if(m)return +m[1];
+  m=clean.match(/\bunder\s*\$?\s*(\d{2,5})\s+for\s+the\s+(?:whole|entire|total)\s+trip\b/i);if(m)return +m[1];
+  m=clean.match(/\b(?:whole|entire|total)\s+trip\b[^.!?]{0,30}?\$(\d{2,5})/i);if(m)return +m[1];
+  return null}
+function totalCapMentioned(t){return /\b(whole|entire|total|overall)\s+trip\b|\btotal\s+(budget|cap|limit)\b|\btrip\s+(budget|cap)\b/i.test(String(t||''))}
+/* How many nights? An explicit "3 nights" wins. Otherwise the dates
+   in the words decide: the span from the first date named to the
+   last one ("fly in October 31, the game November 1, leave
+   November 2" is a 2-night trip). One date alone decides nothing. */
+function parseTripNights(t){
+  t=String(t||'');
+  let m=t.match(/\b(\d{1,2})\s*nights?\b/i);if(m)return +m[1];
+  m=t.match(/\b(one|two|three|four|five|six|seven)\s+nights?\b/i);if(m)return{one:1,two:2,three:3,four:4,five:5,six:6,seven:7}[lower(m[1])];
+  const dates=[];const re=new RegExp('\\b('+MONTHS.join('|')+')\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?','gi');
+  while((m=re.exec(t))){const mi=MONTHS.findIndex(x=>lower(x)===lower(m[1]));if(mi<0)continue;dates.push(new Date(m[3]?+m[3]:new Date().getFullYear(),mi,+m[2]))}
+  if(dates.length<2){const nm=t.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g);
+    if(nm&&nm.length>=2)nm.forEach(ds=>{const p=ds.split('/');const yr=p[2]?(p[2].length===2?2000+ +p[2]:+p[2]):new Date().getFullYear();dates.push(new Date(yr,+p[0]-1,+p[1]))})}
+  if(dates.length>=2){dates.sort((a,b)=>a-b);const diff=Math.round((dates[dates.length-1]-dates[0])/86400000);if(diff>=1&&diff<=60)return diff}
+  return null}
 function grabTripBudgets(t){
   const out=[];let m;
   m=t.match(/tickets?\s*(?:about|around|between|from)?\s*\$?\s*(\d{2,4})\s*(?:-|–|to)\s*\$?\s*(\d{2,4})/i);if(m)out.push('Tickets $'+m[1]+'–$'+m[2]+' each');
   m=t.match(/hotel\s*(?:about|around|between|from)?[^.,$]{0,12}?\$?\s*(\d{2,4})\s*(?:-|–|to)\s*\$?\s*(\d{2,4})/i);if(m)out.push('Hotel $'+m[1]+'–$'+m[2]+' a night');
   m=t.match(/flights?\s*(?:under|below|less than|max(?:imum)?)\s*\$?\s*(\d{2,4})/i);if(m)out.push('Flights under $'+m[1]+' each');
-  m=t.match(/hotel\s*(?:under|below|less than|max(?:imum)?)\s*\$?\s*(\d{2,4})/i);if(m)out.push('Hotel under $'+m[1]+' a night');
+  m=t.match(/hotel\s*(?:under|below|less than|max(?:imum)?)\s*\$?\s*(\d{2,4})/i);if(m&&!out.some(x=>/^Hotel/.test(x)))out.push('Hotel under $'+m[1]+' a night');
+  m=t.match(/tickets?\s*(?:under|below|less than|max(?:imum)?)\s*\$?\s*(\d{2,4})/i);if(m&&!out.some(x=>/^Tickets/.test(x)))out.push('Tickets under $'+m[1]+' each');
+  const tc=parseTotalCap(t);if(tc)out.push('Whole trip under $'+tc.toLocaleString('en-US')+' total');
   return out.length?out.join(' · '):null}
 function tripEvent(t){
   const team=t.match(/\b(cardinals|red sox|yankees|dodgers|lakers|cowboys|packers|patriots|raiders|chiefs|eagles|steelers|cubs|mets|warriors|celtics|bruins|lions|bears|broncos|seahawks|ravens|bengals|browns|colts|jaguars|titans|texans|saints|falcons|panthers|buccaneers|vikings|rams|chargers|dolphins|jets|giants|commanders|diamondbacks|astros|mariners|padres|phillies|braves|brewers|pirates|reds|rockies|royals|tigers|twins|guardians|athletics|orioles|rangers|rays|blue jays|white sox|angels|marlins|nationals)\b/i);
@@ -1729,22 +1918,47 @@ skill({id:'trip',chip:'A trip with tickets & a stay',sub:'Flights, tickets and h
   thinking:['Comparing flights, tickets and hotels','Checking everything against your limits','Putting it all into one plan'],
   slots:[
    {key:'from',ask:'What city do you fly out of?',type:'text',single:true,label:'Your home city',placeholder:'For example: Albuquerque',remember:'home',extract:grabFrom},
-   {key:'event',ask:'What is the event, and what city is it in?',type:'text',label:'The event',placeholder:'For example: a Cardinals home game in Glendale',extract:tripEvent},
+   {key:'event',ask:'What is the event, and what city is it in?',type:'text',label:'The event',placeholder:'For example: a Cardinals home game in Glendale',extract:tripEvent,fallback:'No event — just the trip',skipLabel:'No event — just traveling.'},
    {key:'needs',ask:'Anything Saddle should plan around — walking, stairs, seats, bags?',type:'text',label:'Things to plan around',placeholder:'For example: I use a walker, no stairs, carry-on only',extract:grabNeeds,fallback:'nothing special',skipLabel:'Nothing special.'},
-   {key:'budgets',ask:'Any price limits Saddle must keep?',type:'text',single:true,label:'Price limits',placeholder:'For example: tickets $150–250, hotel $150–200 a night',extract:grabTripBudgets,fallback:'no set limits',skipLabel:'No set limits.'},
+   {key:'budgets',ask:st=>{const t=st.text||'';return (parseTotalCap(t)==null&&totalCapMentioned(t))?'You mentioned a limit for the whole trip — what is the most the whole trip can cost, in total?':'Any price limits Saddle must keep?'},type:'text',single:true,label:'Price limits',placeholder:'For example: tickets $150–250, hotel $150–200 a night, whole trip under $1,000',extract:grabTripBudgets,fallback:'no set limits',skipLabel:'No set limits.'},
+   {key:'food',ask:st=>'You mentioned food — Saddle can look up real restaurants in '+(grabDest(st.text||'')||grabPlace(st.text||'')||'the town you are going to')+': real names, addresses and phone numbers, no made-up ratings or prices. Should it?',type:'choice',label:'Places to eat',choices:['Yes — find real places to eat','No — we will sort food out ourselves'],extract:t=>detectParts(t).restaurants?'Yes — find real places to eat':null,fallback:'No — we will sort food out ourselves',skipLabel:'No — we will sort food out ourselves.',skipIf:st=>!detectParts(st.text||'').restaurants},
+   {key:'transport',ask:'How will you get around once you are there?',type:'choice',label:'Getting around',choices:['A rental car','Public transit is fine','We will drive or get rides','Not sure — show me the options'],extract:t=>/rental car|rent a car|car rental/i.test(t)?'A rental car':/transit|public transport|\bbus\b|\btrain\b|subway/i.test(t)?'Public transit is fine':/\bdrive\b|\bdriving\b|our car/i.test(t)?'We will drive or get rides':null,fallback:'Not sure — show me the options',skipLabel:'Not sure — show me the options.',skipIf:st=>!detectParts(st.text||'').transport},
+   {key:'nights',ask:'How many nights will you stay?',type:'text',single:true,label:'Nights',placeholder:'For example: 3 nights',extract:t=>{const n=parseTripNights(t);return n?(n+' nights'):null},fallback:'2 nights',skipLabel:'Use 2 nights.'},
    {key:'when',ask:'When would you like to go?',type:'choice',choices:['In the next month','In the next 3 months','Later this year'],fallback:'In the next 3 months',extract:t=>/next (one |1 )?month/i.test(t)?'In the next month':/next (three|3) months|next few months/i.test(t)?'In the next 3 months':/later this year/i.test(t)?'Later this year':null},
    {key:'who',ask:'Who is traveling?',type:'choice',choices:['Just me','Two of us','Three or more of us'],fallback:'Two of us',extract:t=>/\b(two of us|we're two|we are two|2 (people|of us)|my husband|my wife|my spouse|my partner)\b/i.test(t)?'Two of us':/\b(three|3) (of us|people)\b/i.test(t)?'Three or more of us':/\b(just me|on my own|by myself|alone)\b/i.test(t)?'Just me':null}],
   request(c){
     const v=c.v,cm=String(v.event||'').match(/ in ([A-Za-z .'-]+)$/),city=cm?cm[1].trim():(grabDest(state.text)||grabPlace(state.text)||v.event);
     const needs=v.needs||'',bud=v.budgets||'';
-    const tr=bud.match(/tickets?[^0-9]*?(\d{2,4})\s*(?:-|–|to)\s*\$?(\d{2,4})/i),hr=bud.match(/hotel[^0-9]*?(\d{2,4})\s*(?:-|–|to)\s*\$?(\d{2,4})/i);
+    const tr=bud.match(/tickets?[^0-9]*?(\d{2,4})\s*(?:-|–|to)\s*\$?(\d{2,4})/i)||state.text.match(/tickets?[^0-9]*?(\d{2,4})\s*(?:-|–|to)\s*\$?(\d{2,4})/i);
+    const hr=bud.match(/hotel[^0-9]*?(\d{2,4})\s*(?:-|–|to)\s*\$?(\d{2,4})/i)||state.text.match(/hotel[^0-9]*?(\d{2,4})\s*(?:-|–|to)\s*\$?(\d{2,4})/i);
+    const tu=bud.match(/tickets?\s*(?:under|below|less than|max(?:imum)?)\s*\$?\s*([\d,]+)/i),hu=bud.match(/hotel\s*(?:under|below|less than|max(?:imum)?)\s*\$?\s*([\d,]+)/i),fu=bud.match(/flights?\s*(?:under|below|less than|max(?:imum)?)\s*\$?\s*([\d,]+)/i);
+    /* The total-trip cap: parsed from the request, or from the budgets
+       answer. If the request mentioned a total limit but no number,
+       and the budgets answer is one plain amount with no per-part
+       ranges in it, that amount is the cap the person meant. */
+    let totalCap=parseTotalCap(state.text)||parseTotalCap(bud);
+    if(totalCap==null&&totalCapMentioned(state.text)&&!tr&&!hr){const bn=firstNumber(bud);if(bn)totalCap=bn}
+    const num=s=>s?+String(s).replace(/,/g,''):null;
+    const parts0=detectParts(state.text);
+    const nightsV=firstNumber(v.nights||'');
     return{from:v.from,to:city,city:city,event:v.event,needs:needs,
       accessible:/walker|wheelchair|accessible|no stairs|placard/i.test(needs+' '+state.text),
-      ticketMin:tr?+tr[1]:null,ticketMax:tr?+tr[2]:null,hotelMin:hr?+hr[1]:null,hotelMax:hr?+hr[2]:null,
+      ticketMin:tr?+tr[1]:null,ticketMax:tr?+tr[2]:(tu?num(tu[1]):null),hotelMin:hr?+hr[1]:null,hotelMax:hr?+hr[2]:(hu?num(hu[1]):null),flightMax:fu?num(fu[1]):null,
+      totalCap:totalCap,nights:nightsV?Math.round(nightsV):(parts0.nights||2),
+      wantFood:/^yes/i.test(v.food||'')||parts0.restaurants,wantTransport:parts0.transport||state.source.transport==='said',transportMode:v.transport||'',
+      wantGroceries:parts0.groceries,
       when:v.when,who:v.who}},
-  runAll(req){return Promise.all([Saddle.run('flightFares',{from:req.from,to:req.city}),Saddle.run('eventTickets',req),Saddle.run('hotelStays',req)]).then(parts=>{
-    const mode=parts.every(p=>p.mode==='live')?'live':'demo';
-    return{mode:mode,parts:{flights:parts[0],tickets:parts[1],hotels:parts[2]},fellBack:parts.some(p=>p.fellBack),asOf:new Date()}})},
+  runAll(req){
+    /* Restaurants come from the same live directory as every other
+       business in Saddle (the homeShops lookup, trade 'restaurant',
+       in the destination town). The lookup gets 15 seconds inside
+       this plan; if it has not answered by then, the plan says so
+       honestly instead of inventing a restaurant. */
+    const restP=req.wantFood?Promise.race([Saddle.run('homeShops',{trade:'restaurant',place:req.city}),
+      new Promise(r=>setTimeout(()=>r({data:{shops:[],lookup:'failed',failKind:'timeout',failStage:'directory',failDetail:'The restaurant lookup did not finish inside the time this plan allows, so it was cut off — the directory itself may still be fine.',town:null},mode:'demo',fellBack:true,asOf:new Date()}),15000))]):Promise.resolve(null);
+    return Promise.all([Saddle.run('flightFares',{from:req.from,to:req.city}),Saddle.run('eventTickets',req),Saddle.run('hotelStays',req),restP]).then(parts=>{
+    const mode=parts.slice(0,3).every(p=>p.mode==='live')?'live':'demo';
+    return{mode:mode,parts:{flights:parts[0],tickets:parts[1],hotels:parts[2],restaurants:parts[3]},fellBack:parts.slice(0,3).some(p=>p.fellBack),asOf:new Date()}})},
   build(c,res,req){
     const v=c.v,parts=res.parts,n=/two/i.test(v.who)?2:/three/i.test(v.who)?3:1,people=n===1?'one traveler':n===2?'two travelers':'three travelers';
     /* A game section belongs in this plan only when the person asked
@@ -1771,17 +1985,44 @@ skill({id:'trip',chip:'A trip with tickets & a stay',sub:'Flights, tickets and h
     if(hasEvent&&game&&game.dateLabel&&months.length){const gi=MONTHS.findIndex(mn=>game.dateLabel.indexOf(mn)>-1);if(gi>-1){const gw=months.filter(m=>m.monthIndex===gi);if(gw.length){win=gw;gameMonth=gw[0]}}}
     let bestM=null,bestO=null;
     win.forEach(m=>{const o=m.options.find(x=>x.id==='onestop')||m.options[0];if(o&&(!bestO||o.price<bestO.price)){bestM=m;bestO=o}});
-    let ticketOpt=null;
-    if(game&&game.options&&game.options.length)ticketOpt=req.accessible?(game.options.find(o=>/accessible/i.test(o.label))||game.options[0]):game.options.slice().sort((a,b)=>(a.price||0)-(b.price||0))[0];
+    /* The ticket pick respects ticketMax exactly like the hotel pick
+       respects hotelMax: the cheapest option WITHIN the max. If no
+       option is within it, there is no pick — the plan says so
+       honestly below instead of silently exceeding the max. */
+    let ticketOpt=null,ticketNoneWithin=false,cheapestTicket=null;
+    if(game&&game.options&&game.options.length){
+      const priced=game.options.filter(o=>o.price!=null).slice().sort((a,b)=>a.price-b.price);
+      cheapestTicket=priced.length?priced[0].price:null;
+      let pool=game.options.slice();
+      if(req.accessible){const acc=pool.filter(o=>/accessible/i.test(o.label));if(acc.length)pool=acc}
+      const within=pool.filter(o=>o.price==null||!req.ticketMax||o.price<=req.ticketMax);
+      if(req.ticketMax&&pool.length&&pool.every(o=>o.price!=null)&&!within.length)ticketNoneWithin=true;
+      else if(within.length)ticketOpt=req.accessible?within[0]:within.slice().sort((a,b)=>(a.price||0)-(b.price||0))[0]}
     const hotels=(parts.hotels.data&&parts.hotels.data.options)||[],byPrice=hotels.slice().sort((a,b)=>a.nightly-b.nightly);
     const hotel=byPrice.find(ho=>!req.hotelMax||ho.nightly<=req.hotelMax)||byPrice[0]||null;
-    const nights=2,flightTotal=bestO?bestO.price*n:0,ticketTotal=hasEvent&&ticketOpt&&ticketOpt.price?ticketOpt.price*n:0,hotelTotal=hotel?hotel.nightly*nights:0,total=flightTotal+ticketTotal+hotelTotal;
+    const nights=req.nights||2,flightTotal=bestO?bestO.price*n:0,ticketTotal=hasEvent&&ticketOpt&&ticketOpt.price?ticketOpt.price*n:0,hotelTotal=hotel?hotel.nightly*nights:0,total=flightTotal+ticketTotal+hotelTotal;
     const sections=[];
     if(localTrip)sections.push(callout('Getting there','No flight needed: '+req.city+' is the same town you start from ('+req.from+'), so drive or get a ride — there is no fare to book for a trip across town.'));
     else if(months.length)sections.push(bars('Flight prices by month (per person)',months.map(m=>{const o=m.options.find(x=>x.id==='onestop')||m.options[0];return{label:m.label.slice(0,3),value:o.price,text:money0(o.price),best:m===bestM}}),gameMonth?('Flights are priced for '+gameMonth.label+' — the month of your game, '+game.dateLabel+'.'):('Cheapest in your window: '+(bestM?bestM.label:'')+'.')));
-    if(hasEvent&&game){const rows=[{l:game.dateLabel,sub:game.venue,r:game.priceRange||''}];if(ticketOpt)rows.push({l:ticketOpt.label,sub:'Saddle\u2019s pick',r:ticketOpt.price?money0(ticketOpt.price)+' each':'',star:true});sections.push(sect('The game',rows))}
+    if(hasEvent&&game){const rows=[{l:game.dateLabel,sub:game.venue,r:game.priceRange||''}];if(ticketOpt)rows.push({l:ticketOpt.label,sub:'Saddle\u2019s pick',r:ticketOpt.price?money0(ticketOpt.price)+' each':'',star:true});if(ticketNoneWithin)rows.push({l:'No tickets within your max',sub:'The cheapest ticket Saddle found is '+(cheapestTicket?money0(cheapestTicket):'priced')+' each, and your max is '+money0(req.ticketMax)+' each. Saddle will not quietly pick one over your max — the tickets are left out of the total, and the budget check below says so too.',r:cheapestTicket?money0(cheapestTicket)+' each':''});sections.push(sect('The game',rows))}
     else if(hasEvent)sections.push(callout('The game','I could not find game dates for this one yet. The rest of the trip is still planned below.','warn'));
     if(hotel)sections.push(sect('Where you will stay',[{l:hotel.name,sub:(hotel.distance||'')+(hotel.note?' · '+hotel.note:''),r:money0(hotel.nightly)+' / night',star:true},{l:nights+' nights',r:money0(hotelTotal)}]));
+    /* Restaurants: real businesses from the shop directory in the
+       destination town — name, address and phone only. No ratings,
+       prices or menus are shown, because Saddle has none it can
+       stand behind (Yelp ratings and menus come when a Yelp key
+       exists). The section is labeled by its own source: live when
+       the directory answered, practice otherwise. */
+    if(req.wantFood&&parts.restaurants)sections.push(shopsSection(parts.restaurants,req.city,'Restaurants'));
+    else if(req.wantFood)sections.push(callout('Restaurants','You asked about places to eat in '+req.city+'. Saddle could not look any up for this plan, so no names are shown — Saddle never invents a restaurant, an address or a phone number. Ask at the hotel for what is nearby when you arrive.','warn'));
+    /* Getting around: guidance for the way the person chose — and no
+       invented prices, routes or fares anywhere in it. */
+    if(req.wantTransport){const tm=lower(req.transportMode||'');let gItems;
+      if(/rental/.test(tm))gItems=['A rental car is your plan for getting around '+req.city+'.','Saddle has not priced the rental car — it has no live rental prices, so no rental price is shown anywhere in this plan. When you book, compare the full total with taxes and fees, not just the daily rate.','Ask the hotel what parking costs before you book the car — parking can change which deal is really cheapest.','Pick the car up when you arrive and drop it off before you leave, so you are not paying for days you do not use it.'];
+      else if(/transit|bus|train|subway/.test(tm))gItems=['Public transit is your plan for getting around '+req.city+'.','Ask the hotel which stop is closest and which line heads toward the places you want to see — they answer this every day.','Use the transit system\u2019s own app or website for live times and fares. Saddle has not invented any routes or fares here.','Keep a taxi or rideshare in mind as a backup for the trip back after the event, when stops are busiest.'];
+      else if(/drive|rides/.test(tm))gItems=['Driving — or getting rides — is your plan for getting around '+req.city+'.','Leave early for the event: traffic and parking near the venue are the slow parts, not the drive itself.','Agree the pick-up spot and time before you go in, while everyone still has phone battery.','Put the hotel address in your phone before you leave it, so the way back is already set.'];
+      else gItems=['Three honest ways to get around '+req.city+', and Saddle has priced none of them — it has no live prices for any of them:','A rental car: the run of the town, but compare the full total with taxes, fees and hotel parking before you book.','Public transit: ask the hotel which stop is closest, and use the transit system\u2019s own app for live times and fares.','Taxis and rideshares: easiest door to door, and busiest right after an event ends — booking the ride back a little after the rush helps.'];
+      sections.push(bullets('Getting around',gItems))}
     const needFlags=lower((v.needs||'')+' '+state.text),nb=[];
     if(/walker/.test(needFlags))nb.push('Walker: ask the airline for a wheelchair or cart between gates — it is free, and it saves the long walks.');
     if(/no stairs/.test(needFlags))nb.push('No stairs: the seats and the hotel room in this plan avoid stairs. Say it again when you book, so it is on the record.');
@@ -1789,17 +2030,40 @@ skill({id:'trip',chip:'A trip with tickets & a stay',sub:'Flights, tickets and h
     if(/carry-on/.test(needFlags))nb.push('Carry-on only: nothing to check, no bag fees, and nothing to wait for at baggage claim.');
     if(/red-eye/.test(needFlags))nb.push('No red-eyes: pick flights that leave and land in the daytime — nothing between 11 PM and 5 AM.');
     if(nb.length)sections.push(bullets('Built around your needs',nb));
+    /* A second part of the request (groceries) is carried forward as
+       its own named section — never dropped, and never folded into
+       this trip's prices, because a grocery list needs its own
+       items, stores and prices. */
+    if(req.wantGroceries)sections.push(sect('Groceries — the other part of your request',[{l:'Groceries still to do — tell me the list',sub:'You asked for groceries as well as this trip. This plan covers the trip. The groceries are not priced here, because a grocery list needs its own items, stores and prices. Tell Saddle the list and it will check them store by store, brand by brand.'}]));
     const trows=[];
     if(bestO)trows.push({l:'Flights for '+people,sub:bestM.label+' · '+bestO.label,r:money0(flightTotal)});
     if(hasEvent&&ticketOpt&&ticketOpt.price)trows.push({l:'Game tickets × '+n,sub:ticketOpt.label,r:money0(ticketTotal)});
     if(hotel)trows.push({l:'Hotel, '+nights+' nights',sub:hotel.name,r:money0(hotelTotal)});
-    if(trows.length){trows.push({l:'Estimated total',r:money0(total)});sections.push(sect('What it adds up to',trows,'Estimates, before food and getting around while you are there.'))}
-    let detail=localTrip?((hasEvent?'Game tickets, ':'')+nights+' hotel nights and getting around — one plan, built around what you told me. No flight is included: '+req.city+' is the same town you start from, so you drive.'):('Flights, '+(hasEvent?'game tickets, ':'')+nights+' hotel nights and getting around — one plan, built around what you told me.');
+    if(trows.length){trows.push({l:'Estimated total',r:money0(total)});
+      /* Every priced part is checked against the limit stated for
+         it, in the open: in range, or over. And when a total-trip
+         cap was given, the total is checked against it by name —
+         "$X total vs your $Y cap — over/under" — never hidden. */
+      const rangeTxt=(min,max,unit)=>min&&max?(money0(min)+'–'+money0(max)+' '+unit):max?('up to '+money0(max)+' '+unit):('at least '+money0(min)+' '+unit);
+      if(bestO&&req.flightMax)trows.push({l:'Flight budget check',sub:money0(bestO.price)+' each vs your '+rangeTxt(null,req.flightMax,'each')+' limit',r:bestO.price<=req.flightMax?'In range':'Over'});
+      if(hasEvent&&(req.ticketMin||req.ticketMax)){
+        if(ticketNoneWithin)trows.push({l:'Ticket budget check',sub:'No tickets within your max of '+money0(req.ticketMax)+' each — cheapest found is '+(cheapestTicket?money0(cheapestTicket):'priced')+' each, so no ticket price is in the total',r:'Over'});
+        else if(ticketOpt&&ticketOpt.price){const inR=(!req.ticketMin||ticketOpt.price>=req.ticketMin)&&(!req.ticketMax||ticketOpt.price<=req.ticketMax);trows.push({l:'Ticket budget check',sub:money0(ticketOpt.price)+' each vs your '+rangeTxt(req.ticketMin,req.ticketMax,'each')+' limit',r:inR?'In range':'Over'})}}
+      if(hotel&&(req.hotelMin||req.hotelMax)){const inR=(!req.hotelMin||hotel.nightly>=req.hotelMin)&&(!req.hotelMax||hotel.nightly<=req.hotelMax);trows.push({l:'Hotel budget check',sub:money0(hotel.nightly)+' a night vs your '+rangeTxt(req.hotelMin,req.hotelMax,'a night')+' limit',r:inR?'In range':'Over'})}
+      if(req.totalCap)trows.push({l:'Total cap check',sub:money0(total)+' total vs your '+money0(req.totalCap)+' cap — '+(total<=req.totalCap?'under':'over'),r:total<=req.totalCap?'Under':'Over'});
+      sections.push(sect('What it adds up to',trows,'Estimates for the priced parts above — flights, '+(hasEvent?'tickets ':'')+'and the hotel. Food and getting around are covered in their own sections above, with no prices invented for them.'));
+      if(req.totalCap&&total>req.totalCap)sections.push(callout('Over your total cap','This plan adds up to '+money0(total)+' — that is '+money0(total-req.totalCap)+' over your '+money0(req.totalCap)+' cap for the whole trip. Nothing was hidden: the check is in the totals above, line by line. The usual ways under a cap are a different month for the flights, cheaper seats, or fewer nights.','warn'))}
+    let detail=localTrip?((hasEvent?(ticketOpt?'Game tickets, ':ticketNoneWithin?'No tickets picked, ':''):'')+nights+' hotel nights and getting around — one plan, built around what you told me. No flight is included: '+req.city+' is the same town you start from, so you drive.'):('Flights, '+(hasEvent?(ticketOpt?'game tickets, ':ticketNoneWithin?'no tickets picked, ':''):'')+nights+' hotel nights and getting around — one plan, built around what you told me.');
     const liveNames=[],demoNames=[];
     (localTrip?(hasEvent?[['Tickets',parts.tickets],['Hotels',parts.hotels]]:[['Hotels',parts.hotels]]):(hasEvent?[['Flight prices',parts.flights],['Tickets',parts.tickets],['Hotels',parts.hotels]]:[['Flight prices',parts.flights],['Hotels',parts.hotels]])).forEach(pr=>{(pr[1].mode==='live'?liveNames:demoNames).push(pr[0])});
+    if(req.wantFood&&parts.restaurants&&(parts.restaurants.data&&parts.restaurants.data.lookup)==='done')(parts.restaurants.mode==='live'?liveNames:demoNames).push('Restaurants');
     if(liveNames.length&&demoNames.length)detail+=' '+liveNames.join(' and ')+' are live; '+lower(demoNames.join(' and '))+' are practice examples.';
     const why=[hasEvent?'Everything is in one plan — flights, tickets, hotel and getting around — instead of three separate searches.':'Everything is in one plan — flights, hotel and getting around — instead of separate searches. No game or event section was added, because you did not ask for one.'];
-    if(req.ticketMin||req.ticketMax||req.hotelMax)why.push('Ticket and hotel picks were kept inside the price limits you gave Saddle'+(v.budgets&&!/no set limits/i.test(v.budgets)?': '+v.budgets:'')+'.');
+    if(ticketNoneWithin)why.push('No ticket Saddle found is within your max of '+money0(req.ticketMax)+' each, so no ticket was picked and none is in the total — Saddle says so rather than quietly going over your max.');
+    else if(req.ticketMin||req.ticketMax||req.hotelMax)why.push('Ticket and hotel picks were kept inside the price limits you gave Saddle'+(v.budgets&&!/no set limits/i.test(v.budgets)?': '+v.budgets:'')+'.');
+    if(req.totalCap)why.push('The totals section checks the whole plan against your total-trip cap of '+money0(req.totalCap)+': '+money0(total)+' total — '+(total<=req.totalCap?'under':'over')+' the cap.');
+    if(req.wantFood)why.push('Restaurants are real businesses from the shop directory in '+req.city+' — names, addresses and phone numbers only. No ratings, prices or menus are shown, because Saddle has none it can stand behind yet.');
+    if(req.wantGroceries)why.push('Groceries were part of your request too. They are carried forward above as their own next step — not dropped, and not folded into this trip\u2019s prices.');
     if(nb.length)why.push('Your needs shaped the picks: '+v.needs+'.');
     const steps=[];
     steps.push('Check the dates with everyone who is going'+(hasEvent&&game?': the game is '+game.dateLabel:'')+'.');
@@ -1807,16 +2071,22 @@ skill({id:'trip',chip:'A trip with tickets & a stay',sub:'Flights, tickets and h
     if(bestO)steps.push('Book the flights first — prices change fastest. Pick daytime flights only, nothing between 11 PM and 5 AM. Expect about '+money0(flightTotal)+' for '+people+'.');
     if(!localTrip)steps.push('When you book the flights, tell the airline what you need'+(nb.length?': wheelchair help at the gates, extra time to board, seats together':'')+'. It is free to ask.');
     if(hasEvent&&ticketOpt)steps.push('Buy the game tickets: '+ticketOpt.label+' at '+(game?game.venue:'the stadium')+', about '+(ticketOpt.price?money0(ticketOpt.price):'the listed price')+' each.');
+    if(hasEvent&&ticketNoneWithin)steps.push('Tickets are not in this plan\u2019s total: none of the options Saddle found is within your max of '+money0(req.ticketMax)+' each (cheapest '+(cheapestTicket?money0(cheapestTicket):'')+' each). Raise the max, or check again closer to the game — and do not let anyone charge you over your max without asking you first.');
     if(hotel)steps.push('Reserve the hotel: '+hotel.name+', about '+money0(hotel.nightly)+' a night for '+nights+' nights.'+(req.accessible?' Ask for an accessible room with no stairs when you book.':''));
+    if(req.wantFood)steps.push('Eating out: pick from the real restaurants listed above — call ahead for a table on the day of the event, and check the listed phone number is current.');
+    if(req.wantTransport)steps.push('Getting around: follow the "Getting around" notes above for '+(req.transportMode&&!/not sure/i.test(req.transportMode)?lower(req.transportMode):'the way you pick')+' — and agree the ride back before the event starts.');
+    if(req.wantGroceries)steps.push('Groceries still to do — tell me the list. Saddle will price them store by store as their own plan, separate from this trip plan.');
     if(hasEvent)steps.push('Plan the stadium trip: '+(/placard/.test(needFlags)?'use your placard for the accessible parking near the entrance.':'ask the hotel about a shuttle or the closest drop-off point.'));
     else steps.push('Plan getting around once you are there: ask the hotel about the closest stops, a shuttle, or the easiest drop-off point for the places you want to see.');
     steps.push('The day before: pack your carry-ons, charge your phones, and put the tickets, confirmations and placard in one envelope.');
     steps.push('Nothing is booked yet. When you are ready, tap the button below — Saddle asks before anything is charged.');
     const headline=total>0?('One plan for '+v.event+': about '+money0(total)+' all in for '+people+'.'):('Here is your trip plan for '+v.event+'.');
-    return{headline:headline,detail:detail,sections:sections,steps:steps,why:why,rec:null,
-      actions:[{kind:'link',title:'Check real flight prices now',text:'Opens a real flight search for this trip. Prices there are live.',label:'Open flight search',url:'https://www.google.com/travel/flights?q='+encodeURIComponent('Flights from '+req.from+' to '+req.city)},
-        doAct('spend','Book this whole trip','I can book '+(localTrip?(hasEvent?'the tickets and the hotel':'the hotel'):(hasEvent?'the flights, the tickets and the hotel':'the flights and the hotel'))+' in this plan, one at a time.','Book this trip','I will book: '+(localTrip?'':('flights from '+req.from+' to '+req.city+' (about '+money0(flightTotal)+'), '))+(hasEvent?(n+' game tickets'+(ticketOpt?' ('+ticketOpt.label+')':'')+', and '):'')+nights+' nights'+(hotel?' at '+hotel.name:'')+'. Estimated total '+money0(total)+'. Nothing is booked or charged until you say yes.','In the finished Saddle, this is where I would book the '+(localTrip?(hasEvent?'tickets and hotel':'hotel'):(hasEvent?'flights, tickets and hotel':'flights and hotel'))+' for you, one at a time, and bring you every confirmation number.'),
-        copyAct('Keep the whole plan','Copies a short summary of the trip.','Copy the trip summary',v.event+'\n'+(localTrip?('Getting there: drive — same town, no flight'):('Flights: about '+money0(flightTotal)+' for '+people))+(hasEvent?('\nTickets: '+(ticketOpt?ticketOpt.label+' — about '+money0(ticketTotal):'to be picked')):'')+'\nHotel: '+(hotel?hotel.name+', about '+money0(hotelTotal)+' for '+nights+' nights':'to be picked')+'\nEstimated total: '+money0(total))]}}});
+    const tripActions=[];
+    if(req.wantGroceries)tripActions.push({kind:'chain',title:'Now the groceries',text:'The other part of your request — start it now and tell Saddle the list.',label:'Start the grocery list',run:()=>begin('groceries','')});
+    tripActions.push({kind:'link',title:'Check real flight prices now',text:'Opens a real flight search for this trip. Prices there are live.',label:'Open flight search',url:'https://www.google.com/travel/flights?q='+encodeURIComponent('Flights from '+req.from+' to '+req.city)});
+    tripActions.push(doAct('spend','Book this whole trip','I can book '+(localTrip?(hasEvent?'the tickets and the hotel':'the hotel'):(hasEvent?'the flights, the tickets and the hotel':'the flights and the hotel'))+' in this plan, one at a time.','Book this trip','I will book: '+(localTrip?'':('flights from '+req.from+' to '+req.city+' (about '+money0(flightTotal)+'), '))+(hasEvent?(n+' game tickets'+(ticketOpt?' ('+ticketOpt.label+')':'')+', and '):'')+nights+' nights'+(hotel?' at '+hotel.name:'')+'. Estimated total '+money0(total)+'. Nothing is booked or charged until you say yes.','In the finished Saddle, this is where I would book the '+(localTrip?(hasEvent?'tickets and hotel':'hotel'):(hasEvent?'flights, tickets and hotel':'flights and hotel'))+' for you, one at a time, and bring you every confirmation number.'));
+    tripActions.push(copyAct('Keep the whole plan','Copies a short summary of the trip.','Copy the trip summary',v.event+'\n'+(localTrip?('Getting there: drive — same town, no flight'):('Flights: about '+money0(flightTotal)+' for '+people))+(hasEvent?('\nTickets: '+(ticketOpt?ticketOpt.label+' — about '+money0(ticketTotal):'to be picked')):'')+'\nHotel: '+(hotel?hotel.name+', about '+money0(hotelTotal)+' for '+nights+' nights':'to be picked')+'\nEstimated total: '+money0(total)+(req.totalCap?('\nTotal cap: '+money0(req.totalCap)+' — this plan is '+(total<=req.totalCap?'under':'over')+' it.'):'')+(req.wantGroceries?'\nGroceries: still to do — tell Saddle the list.':'')));
+    return{headline:headline,detail:detail,sections:sections,steps:steps,why:why,rec:null,actions:tripActions}}});
 
 /* ----- a hotel, on its own -----
    A hotel-only request stays a hotel request. No hotel provider is
@@ -2598,8 +2868,39 @@ function requestMentionsEvent(text){
   if(/\b(tickets?|games?|concert|stadium|ball ?game|match|festival|tournament)\b/i.test(t))return true;
   return /\b(cardinals|red sox|yankees|dodgers|lakers|cowboys|packers|patriots|chiefs|eagles|steelers|cubs|mets|warriors|celtics|bruins|lions|bears|broncos|seahawks|ravens|bengals|browns|colts|jaguars|titans|texans|saints|falcons|panthers|buccaneers|vikings|rams|chargers|dolphins|jets|giants|commanders|diamondbacks|astros|mariners|padres|phillies|braves|brewers|pirates|reds|rockies|royals|tigers|twins|guardians|athletics|orioles|rangers|rays|blue jays|white sox|angels|marlins|nationals)\b/i.test(t)}
 
+/* ----- multi-part detection: every part of a request, not one winner -----
+   detectSkill used to return ONE skill, so a request naming flights,
+   tickets, a hotel and restaurants ran only one skill and the rest
+   were silently dropped. detectParts names every part present; when
+   two or more parts belong to a trip, the composition flow (the trip
+   skill, extended) covers them all in one plan, and any part it
+   cannot price is carried forward as a named "still to do" step —
+   never dropped without a word.                                     */
+function detectParts(text){
+  const t=String(text||'');
+  const parts={
+    flights:/\b(flights?|fly|flying|airfare|airline|plane tickets?|airport)\b/i.test(t),
+    tickets:/\btickets?\b/i.test(t)||requestMentionsEvent(t),
+    hotel:/\b(hotels?|motels?|lodging|place to stay)\b/i.test(t),
+    travel:/\b(trip|travel|vacation|visit(?:ing)?|getaway)\b/i.test(t),
+    restaurants:/\b(restaurants?|places? to eat|where to eat|eat out|eating out|eater(?:y|ies)|dining|dinner|lunch)\b/i.test(t),
+    transport:/\b(rental car|rent a car|car rental|getting around|get around|transportation|transit|public transport|subway|\bbus\b|\btrain\b|taxi|rideshare|uber|lyft)\b/i.test(t),
+    groceries:/\bgrocer/i.test(t),
+    party:isPartyRequest(t),
+    totalCap:parseTotalCap(t),
+    nights:parseTripNights(t),
+    accessible:/walker|wheelchair|accessible|no stairs|placard/i.test(t)};
+  parts.partCount=['flights','tickets','hotel','travel','restaurants','transport','groceries'].filter(k=>parts[k]).length;
+  return parts}
+function tripCompositionParts(text){
+  const p=detectParts(text);
+  if(!(p.flights||p.tickets||p.hotel||p.travel))return null;
+  if(p.partCount<2)return null;
+  return p}
+
 function detectSkill(text){
   if(isPartyRequest(text))return{id:'party',score:99};
+  if(tripCompositionParts(text))return{id:'trip',score:98};
   if(isHotelOnlyRequest(text))return{id:'hotel',score:99};
   if(isTicketsOnlyRequest(text))return{id:'tickets',score:99};
   let best=null,top=0;
@@ -2702,10 +3003,14 @@ function renderChips(){const c=$('chips');c.innerHTML='';CHIP_ORDER.forEach(id=>
 /* the question loop */
 function curSlot(){const k=state.queue[state.qi];return state.skill.slots.find(s=>s.key===k)}
 function buildQueue(){
-  const sk=state.skill,missing=sk.slots.filter(s=>state.values[s.key]==null),req=missing.filter(s=>!s.optional),opt=missing.filter(s=>s.optional);
+  /* A slot may carry skipIf(state): when it says yes, that question
+     does not belong to this request at all (a restaurant question on
+     a trip that never mentioned food, say), so it is never queued —
+     its fallback fills the value, exactly like a crowded-out slot. */
+  const sk=state.skill,missing=sk.slots.filter(s=>state.values[s.key]==null&&!(s.skipIf&&s.skipIf(state))),req=missing.filter(s=>!s.optional),opt=missing.filter(s=>s.optional);
   let q=req.slice(0,4);if(q.length<3)q=q.concat(opt).slice(0,3);
   state.queue=q.map(s=>s.key);
-  missing.forEach(s=>{if(state.queue.indexOf(s.key)<0&&s.fallback!==undefined){state.values[s.key]=s.fallback;state.source[s.key]='default'}})}
+  sk.slots.forEach(s=>{if(state.values[s.key]==null&&state.queue.indexOf(s.key)<0&&s.fallback!==undefined){state.values[s.key]=s.fallback;state.source[s.key]='default'}})}
 function begin(id,text,preset){
   Talk.stop();const sk=SKILLS[id];state=newState(sk,text);
   sk.slots.forEach(sl=>{let v=null;
@@ -3126,6 +3431,13 @@ function submitIdea(text){
      never dropped silently, and the brain must not merge or lose
      one half of it. */
   if(isPartyRequest(text)&&/\bgrocer/i.test(text)){begin('party',text);return}
+  /* A multi-part trip request stays local and goes to the composition
+     flow: the trip skill covers every detected part (flights,
+     tickets, hotel, restaurants, getting around, budget caps,
+     nights) in one plan, and carries any part it cannot price
+     forward as a named step. The brain must not merge or lose one
+     part of it, and no part may be dropped silently. */
+  if(tripCompositionParts(text)){begin('trip',text);return}
   if(hd.id==='homeproject'||hd.id==='homerepair'||hd.id==='homekeep'||hd.id==='homebuy'||hd.id==='homesell'||hd.id==='homerefi'||hd.id==='homemove'){begin(hd.id,text);return}
   /* Groceries and local-business requests also stay local: the grocery
      skill enforces the brand rules (checked store by store, never
@@ -3308,10 +3620,30 @@ function normalizeBrainPlan(p,resp){
   /* Anything else the brain sent — a party's venue, food and guests, for
      example — is part of the plan too. Show it under its own name rather
      than dropping it and leaving a trip-shaped shell. */
-  const handled={id:1,summary:1,dates:1,flight:1,tickets:1,hotel:1,totalEstimate:1,whyThisOne:1,steps:1,cautions:1,dataSource:1};
-  Object.keys(p).forEach(k=>{if(handled[k])return;if(!wantsEvent&&/ticket|game|event|stadium/i.test(k))return;const part=p[k];if(part==null||part==='')return;
-    if(Array.isArray(part)){if(part.length&&part.every(x=>typeof x==='string'))sections.push(bullets(humanKey(k),part.slice()));else if(part.length){const os=describeSection(humanKey(k),{options:part});if(os)sections.push(os)}return}
-    const os=describeSection(humanKey(k),part);if(os)sections.push(os)});
+  const handled={id:1,summary:1,dates:1,flight:1,tickets:1,hotel:1,totalEstimate:1,whyThisOne:1,steps:1,cautions:1,dataSource:1,parts:1};
+  /* Every part the brain returned renders — never dropped. A part
+     that is a list of businesses (restaurants, say) renders as shop
+     cards with exactly what the listing says; a named "parts" object
+     renders part by part under its own names; anything else renders
+     under its own key, as before. Restaurant and transport parts get
+     the same honest labels as everywhere else: real names, addresses
+     and phones only — no invented ratings, prices or menus. */
+  function brainExtraSection(k,part){
+    if(part==null||part==='')return;
+    if(Array.isArray(part)){
+      if(part.length&&part.every(x=>typeof x==='string')){sections.push(bullets(humanKey(k),part.slice()));return}
+      if(part.length){
+        if(part.some(x=>x&&typeof x==='object'&&(x.address||x.phone||x.website))){const os=normalizeAgentSection({title:humanKey(k),shops:part});if(os){sections.push(os);return}}
+        const os=describeSection(humanKey(k),{options:part});if(os)sections.push(os)}
+      return}
+    if(typeof part==='object'&&(Array.isArray(part.shops)||Array.isArray(part.restaurants))){
+      const os=normalizeAgentSection(Object.assign({title:humanKey(k)},part,{shops:part.shops||part.restaurants}));if(os){sections.push(os);return}}
+    const os=describeSection(humanKey(k),part);if(os)sections.push(os)}
+  if(p.parts&&typeof p.parts==='object'&&!Array.isArray(p.parts))Object.keys(p.parts).forEach(k=>{
+    if(/^(flight|flights|tickets|hotel|hotels)$/i.test(k))return;
+    if(!wantsEvent&&/ticket|game|event|stadium/i.test(k))return;
+    brainExtraSection(k,p.parts[k])});
+  Object.keys(p).forEach(k=>{if(handled[k])return;if(!wantsEvent&&/ticket|game|event|stadium/i.test(k))return;brainExtraSection(k,p[k])});
   if(state.brain&&state.brain.confirmations.length)sections.unshift(callout('Saddle remembered',state.brain.confirmations.join(' ')));
   const steps=[];
   if(p.dates)steps.push('Your dates: '+p.dates+'. Put them on your calendar so nothing else lands on top.');
@@ -3367,11 +3699,17 @@ function buildBrainPartyPlan(){
   if(/\bgrocer/i.test(state.text||'')){
     sections.push(sect('Groceries — the other part of your request',[{l:'Groceries still to do — tell me the list',sub:'You asked for groceries as well as this party. This plan covers the party. The groceries are not priced here and are not folded into the party food above, because a grocery list needs its own items, stores and prices. Tell Saddle the list and it will check them store by store, brand by brand.'}]));
     steps.push('Groceries still to do — tell me the list. Saddle will price them store by store as their own plan, separate from this party plan.')}
+  /* And travel named alongside the party is carried forward the
+     same way — its own named next step, never dropped. */
+  const bdp=detectParts(state.text||'');
+  if(bdp.flights||bdp.tickets||bdp.hotel){
+    sections.push(sect('Travel — the other part of your request',[{l:'Trip still to do — tell me where and when',sub:'You mentioned travel as well as this party. This plan covers the party. The travel part is not priced or booked here, because a trip needs its own dates, flights, tickets and stay.'}]));
+    steps.push('Trip still to do — tell Saddle where you are going and when, and it will plan the flights, tickets and stay as their own plan, separate from this party plan.')}
   const il=(state.brain&&state.brain.intentLine)||'';
   return{headline:summary,detail:(il.length>12&&/\s/.test(il))?il:'Here is a plan for the party itself — the place, the food, the guests, and the steps, in order.',sections:sections,steps:steps,ds:'live',rec:null,
     why:['Saddle\u2019s brain read this as a party to plan — not a gift to buy — so the plan is built around the party itself: the place, the food, the guests, and the steps.'],
     actions:[doAct('spend','Go ahead with this plan','Saddle will carry out this plan step by step, asking before anything final.','Go ahead','Here is the plan: '+summary+' Nothing is booked or charged until you say yes.','In the finished Saddle, this is where I would carry out the plan after your yes.'),
-      copyAct('Keep this plan','Copies the plan so you can share or print it.','Copy the plan',summary+'\n\nSteps:\n'+steps.map((s,i)=>(i+1)+'. '+s).join('\n'))]}}
+      copyAct('Keep this plan','Copies the plan so you can share or print it.','Copy the plan',summary+'\n\nSteps:\n'+steps.map((s,i)=>(i+1)+'. '+s).join('\n'))].concat((bdp.flights||bdp.tickets||bdp.hotel)?[{kind:'chain',title:'Now the trip',text:'The other part of your request — start it now and tell Saddle where and when.',label:'Start the trip',run:()=>begin('trip','')}]:[])}}
 function showBrainPartyPlan(resp){
   const plan=buildBrainPartyPlan();
   state.bplansAll=[plan];state.bplanIdx=0;state.plan=plan;
@@ -3415,7 +3753,7 @@ function agentRow(r){
   else if(r.price!=null)rv=agentMoney(r.price);
   else if(r.total!=null)rv=agentMoney(r.total);
   else if(r.status!=null)rv=String(r.status);
-  const sub=r.sub||r.note||r.detail||r.description||(r.snippet?String(r.snippet):null);
+  const sub=r.sub||r.note||r.detail||r.description||(r.snippet?String(r.snippet):null)||((r.address||r.phone)?[r.address,r.phone].filter(Boolean).join(' · '):null);
   const row={l:l,r:rv};
   if(sub)row.sub=String(sub);
   if(r.star)row.star=true;
@@ -3536,6 +3874,21 @@ function normalizeAgentPlan(resp){
     const sttl=(s&&typeof s==='object')?String(s.title||s.name||s.heading||''):'';if(sttl&&/\bgame\b|stadium|tickets/i.test(sttl)&&!requestMentionsEvent(state.text))return;
     const n=normalizeAgentSection(s);if(n)sections.push(n);
     if(s&&typeof s==='object'&&Array.isArray(s.carry))s.carry.forEach(c=>{const r=agentCarryRow(c,s.title);if(r)carryRows.push(r)})});
+  /* Parity rule: a part the agent returned at the top level of its
+     plan — restaurants, transport, anything named — renders as its
+     own section too, with the same honest labels. Nothing the
+     backend returned is dropped just because it did not arrive
+     inside the sections list. */
+  const agentHandled={title:1,headline:1,summary:1,detail:1,sections:1,steps:1,totals:1,sources:1,notes:1,badge:1,dataSource:1,actions:1,why:1,whyThisOne:1};
+  Object.keys(raw).forEach(k=>{
+    if(agentHandled[k])return;const part=raw[k];if(part==null||part==='')return;
+    if(!requestMentionsEvent(state.text)&&/ticket|game|stadium/i.test(k))return;
+    if(Array.isArray(part)&&part.length&&part.every(x=>typeof x!=='object')){const n=normalizeAgentSection({title:humanKey(k),items:part.map(agentTextOf).filter(Boolean)});if(n)sections.push(n);return}
+    if(Array.isArray(part)&&part.length&&part.some(x=>x&&typeof x==='object'&&(x.address||x.phone||x.website))){const n=normalizeAgentSection({title:humanKey(k),shops:part});if(n)sections.push(n);return}
+    if(typeof part==='object'&&!Array.isArray(part)&&(Array.isArray(part.shops)||Array.isArray(part.restaurants))){const n=normalizeAgentSection(Object.assign({title:humanKey(k)},part,{shops:part.shops||part.restaurants}));if(n)sections.push(n);return}
+    if(Array.isArray(part)){const n=normalizeAgentSection({title:humanKey(k),rows:part});if(n)sections.push(n);return}
+    const n=normalizeAgentSection((part&&typeof part==='object')?Object.assign({title:humanKey(k)},part):{title:humanKey(k),text:String(part)});
+    if(n)sections.push(n)});
   const steps=[];
   const rawSteps=Array.isArray(raw.steps)?raw.steps:(raw.steps?[raw.steps]:[]);
   rawSteps.forEach((st,i)=>{
@@ -3667,9 +4020,13 @@ $('own-next').addEventListener('click',()=>{
   const v=$('own-idea').value.trim(),e=$('idea-error');if(v.length<4){e.style.display='block';return}e.style.display='none';
   submitIdea(v)});
 $('jump-btn').addEventListener('click',jumpToPlan);
-$('spot-groceries').addEventListener('click',()=>begin('groceries',''));
-$('spot-home').addEventListener('click',()=>begin('homeproject',''));
-$('spot-trip').addEventListener('click',()=>begin('trip',''));
+/* The spotlight cards start their skill WITH whatever the person has
+   already typed in the box above — the same thing the chips below do.
+   They used to start from an empty string, so a list typed first and
+   the card tapped second was silently dropped and asked for again. */
+$('spot-groceries').addEventListener('click',()=>begin('groceries',$('own-idea').value.trim()));
+$('spot-home').addEventListener('click',()=>begin('homeproject',$('own-idea').value.trim()));
+$('spot-trip').addEventListener('click',()=>begin('trip',$('own-idea').value.trim()));
 $('hist-btn').addEventListener('click',()=>{renderHistory();show('history')});
 $('history-back').addEventListener('click',()=>showHome());
 $('home-mic').setAttribute('data-label','Talk to Saddle');
